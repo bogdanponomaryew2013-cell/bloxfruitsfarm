@@ -1,5 +1,6 @@
 -- ============================================================
--- BLOX FRUITS AUTO FARM v2 (исправленная версия)
+-- BLOX FRUITS AUTO FARM v4
+-- Физический полёт (без откатов), без мигания Haki, безопасный антилаг
 -- ============================================================
 
 local Players = game:GetService("Players")
@@ -13,19 +14,22 @@ local Enemies = workspace:WaitForChild("Enemies")
 
 local CONFIG = {
     AutoFarm = true,
-    AntiLag = true,
-    AutoBuyStyles = true,
-    AutoBuySwords = true,
     AutoHaki = true,
     AutoStats = true,
-    AttackRange = 80,
-    FlySpeed = 120,          -- сниженная скорость
-    HoverHeight = 6,         -- высота над врагом
+    AutoBuy = true,
+    AntiLag = true,
+
+    FlySpeed = 55,           -- стадов/сек (не поднимай выше ~80, иначе откат)
+    HoverHeight = 5,         -- высота над мобом
+    SearchRange = 450,       -- радиус поиска мобов
+    AttackRange = 18,
     AttackDelay = 0.35,
-    HakiCooldown = 5,
-    StatsCooldown = 3,
-    QuestCooldown = 12,
-    Tick = 0.1,
+
+    HakiCooldown = 25,
+    StatsCooldown = 5,
+    QuestCooldown = 20,
+    BuyCooldown = 15,
+    Tick = 0.08,
 }
 
 local running = true
@@ -33,6 +37,26 @@ local lastAttack = 0
 local lastHaki = 0
 local lastStats = 0
 local lastQuest = 0
+local lastBuy = 0
+local hakiDoneForChar = false
+local statusText = "init"
+
+-- ================== СТАТУС-БАР ==================
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AF_Status"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local label = Instance.new("TextLabel")
+label.Size = UDim2.new(0, 420, 0, 28)
+label.Position = UDim2.new(0.5, -210, 0, 8)
+label.BackgroundTransparency = 0.35
+label.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+label.TextColor3 = Color3.fromRGB(0, 255, 150)
+label.Font = Enum.Font.Code
+label.TextSize = 14
+label.Text = "[AF v4] Запуск..."
+label.Parent = screenGui
 
 -- ================== УТИЛИТЫ ==================
 local function getData()
@@ -41,99 +65,139 @@ end
 
 local function getLevel()
     local d = getData()
-    return d and d:FindFirstChild("Level") and d.Level.Value or 1
+    local lv = d and d:FindFirstChild("Level")
+    return lv and lv.Value or 1
 end
 
 local function getBeli()
     local d = getData()
-    return d and d:FindFirstChild("Beli") and d.Beli.Value or 0
+    local b = d and d:FindFirstChild("Beli")
+    return b and b.Value or 0
 end
 
-local function getCharacter()
+local function getChar()
     return LocalPlayer.Character
 end
 
-local function getRoot()
-    local c = getCharacter()
+local function getHRP()
+    local c = getChar()
     return c and c:FindFirstChild("HumanoidRootPart")
 end
 
+local function getHum()
+    local c = getChar()
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function setStatus(txt)
+    statusText = txt
+    if label then
+        label.Text = "[AF v4] " .. txt
+    end
+end
+
 -- ================== БЕЗОПАСНЫЙ АНТИЛАГ ==================
-local function optimizeWorld()
+local function applyAntiLag()
     if not CONFIG.AntiLag then return end
     pcall(function()
         Lighting.GlobalShadows = false
-        Lighting.FogEnd = 300
+        Lighting.FogEnd = 350
         Lighting.EnvironmentDiffuseScale = 0
         Lighting.EnvironmentSpecularScale = 0
         for _, e in ipairs(Lighting:GetChildren()) do
-            if e:IsA("BlurEffect") or e:IsA("BloomEffect") or e:IsA("SunRaysEffect") or e:IsA("DepthOfFieldEffect") then
+            if e:IsA("BlurEffect")
+            or e:IsA("BloomEffect")
+            or e:IsA("SunRaysEffect")
+            or e:IsA("DepthOfFieldEffect") then
                 e.Enabled = false
             end
         end
     end)
-    print("[AntiLag] Освещение оптимизировано (без удаления карты).")
 end
 
--- ================== ПЕРЕМЕЩЕНИЕ ==================
-local function moveToPosition(targetPos)
-    local root = getRoot()
-    if not root then return end
+-- ================== ФИЗИЧЕСКИЙ ПОЛЁТ (БЕЗ ОТКАТОВ) ==================
+local function stopFly()
+    local hrp = getHRP()
+    local hum = getHum()
+    if hrp then
+        local bv = hrp:FindFirstChild("AF_BodyVelocity")
+        if bv then bv:Destroy() end
+    end
+    if hum then
+        hum.PlatformStand = false
+        hum.AutoRotate = true
+    end
+end
 
-    local dist = (root.Position - targetPos).Magnitude
-    if dist < 4 then return end
+local function flyStep(targetPos)
+    local hrp = getHRP()
+    local hum = getHum()
+    if not hrp or not hum or hum.Health <= 0 then return end
 
-    root.Anchored = true
-    root.Velocity = Vector3.zero
-
-    if dist > 600 then
-        root.CFrame = CFrame.new(targetPos)
+    local diff = targetPos - hrp.Position
+    local dist = diff.Magnitude
+    if dist <= 3 then
+        stopFly()
         return
     end
 
-    local steps = math.clamp(math.floor(dist / 35), 1, 20)
-    for i = 1, steps do
-        if not running then break end
-        local alpha = i / steps
-        root.CFrame = root.CFrame:Lerp(CFrame.new(targetPos), alpha)
-        task.wait(CONFIG.FlySpeed / 1000)
+    hum.PlatformStand = true
+    hum.AutoRotate = false
+
+    -- поворот только по горизонтали
+    local flatTarget = Vector3.new(targetPos.X, hrp.Position.Y, targetPos.Z)
+    if (flatTarget - hrp.Position).Magnitude > 0.5 then
+        hrp.CFrame = CFrame.lookAt(hrp.Position, flatTarget)
     end
-    root.CFrame = CFrame.new(targetPos)
+
+    local bv = hrp:FindFirstChild("AF_BodyVelocity")
+    if not bv then
+        bv = Instance.new("BodyVelocity")
+        bv.Name = "AF_BodyVelocity"
+        bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        bv.Parent = hrp
+    end
+
+    local speed = math.min(CONFIG.FlySpeed, math.max(12, dist * 2))
+    bv.Velocity = diff.Unit * speed
 end
 
-local function hoverAbove(enemy)
-    local root = getRoot()
-    if not root or not enemy then return end
-    local ehrp = enemy:FindFirstChild("HumanoidRootPart")
-    if not ehrp then return end
-
-    local pos = ehrp.Position + Vector3.new(0, CONFIG.HoverHeight, 0)
-    root.Anchored = true
-    root.Velocity = Vector3.zero
-    root.CFrame = CFrame.new(pos, ehrp.Position)
-end
-
--- ================== ХАКИ / СТАТЫ / АТАКА ==================
-local function enableHaki()
+-- ================== HAKI ==================
+local function tryHaki()
     if not CONFIG.AutoHaki then return end
-    local now = tick()
-    if now - lastHaki < CONFIG.HakiCooldown then return end
-    local char = getCharacter()
+    local char = getChar()
     if not char then return end
 
-    if not char:FindFirstChild("Buso") then
-        pcall(function() CommF_:InvokeServer("Buso") end)
+    -- при новом персонаже сбрасываем флаг
+    if not hakiDoneForChar then
+        hakiDoneForChar = true
+        lastHaki = 0
     end
-    if not char:FindFirstChild("Ken") then
-        pcall(function() CommF_:InvokeServer("Ken") end)
+
+    local now = os.clock()
+    if now - lastHaki < CONFIG.HakiCooldown then return end
+
+    local hasBuso = char:FindFirstChild("HasBuso")
+        or char:FindFirstChild("Buso")
+        or char:GetAttribute("HasBuso")
+
+    if not hasBuso then
+        pcall(function()
+            CommF_:InvokeServer("Buso")
+        end)
+        lastHaki = now
+    else
+        lastHaki = now
     end
-    lastHaki = now
 end
 
-local function addStats()
+-- ================== СТАТЫ ==================
+local function tryStats()
     if not CONFIG.AutoStats then return end
-    local now = tick()
+    local now = os.clock()
     if now - lastStats < CONFIG.StatsCooldown then return end
+    lastStats = now
+
     local d = getData()
     if not d then return end
     local pts = d:FindFirstChild("Points")
@@ -142,104 +206,110 @@ local function addStats()
             CommF_:InvokeServer("AddPoint", "Melee", pts.Value)
         end)
     end
-    lastStats = now
 end
 
-local function attack()
-    local now = tick()
+-- ================== АТАКА ==================
+local function tryAttack()
+    local now = os.clock()
     if now - lastAttack < CONFIG.AttackDelay then return end
     lastAttack = now
 
-    local char = getCharacter()
+    local char = getChar()
     if not char then return end
 
     local tool = char:FindFirstChildOfClass("Tool")
     if tool then
         pcall(function() tool:Activate() end)
-    else
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton1(Vector2.new(0, 0))
-        end)
     end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton1(Vector2.new(0, 0))
+    end)
 end
 
 -- ================== ПОИСК ВРАГОВ ==================
-local function enemyLevel(enemy)
+local function getEnemyLevel(enemy)
     local lv = enemy:FindFirstChild("Level")
     if lv and lv:IsA("ValueBase") then return lv.Value end
-    local hum = enemy:FindFirstChildOfClass("Humanoid")
-    if hum and hum:FindFirstChild("Level") then return hum.Level.Value end
+    local attr = enemy:GetAttribute("Level")
+    if typeof(attr) == "number" then return attr end
     return nil
 end
 
-local function findNearestEnemy()
-    local root = getRoot()
-    if not root then return nil end
-    local playerLv = getLevel()
-    local nearest, minDist = nil, CONFIG.AttackRange
+local function findSuitableEnemy()
+    local hrp = getHRP()
+    if not hrp then return nil, math.huge end
+
+    local myLv = getLevel()
+    local best, bestDist = nil, math.huge
 
     for _, enemy in ipairs(Enemies:GetChildren()) do
-        local hrp = enemy:FindFirstChild("HumanoidRootPart")
-        local hum = enemy:FindFirstChildOfClass("Humanoid")
-        if hrp and hum and hum.Health > 0 then
-            local elv = enemyLevel(enemy)
+        local ehrp = enemy:FindFirstChild("HumanoidRootPart")
+        local ehum = enemy:FindFirstChildOfClass("Humanoid")
+        if ehrp and ehum and ehum.Health > 0 then
+            local elv = getEnemyLevel(enemy)
             local ok = true
-            if elv and elv > playerLv + 15 then ok = false end
-            if hum.MaxHealth > 1500 and playerLv < 100 then ok = false end
+
+            -- фильтр по уровню
+            if elv and elv > myLv + 15 then ok = false end
+            -- фильтр боссов / слишком жирных
+            if ehum.MaxHealth > 1200 and myLv < 110 then ok = false end
+
             if ok then
-                local dist = (hrp.Position - root.Position).Magnitude
-                if dist < minDist then
-                    nearest, minDist = enemy, dist
+                local dist = (ehrp.Position - hrp.Position).Magnitude
+                if dist <= CONFIG.SearchRange and dist < bestDist then
+                    best, bestDist = enemy, dist
                 end
             end
         end
     end
-    return nearest
+    return best, bestDist
 end
 
--- ================== КВЕСТЫ (1-99 First Sea) ==================
+-- ================== КВЕСТЫ (First Sea, исправленные имена) ==================
 local QUESTS = {
-    {lo=1,  hi=9,  quest="Bandit",          idx=1},
-    {lo=10, hi=19, quest="CrazyScientist",  idx=2},
-    {lo=20, hi=29, quest="Gorilla",         idx=3},
-    {lo=30, hi=39, quest="Pirate",          idx=4},
-    {lo=40, hi=49, quest="Brute",           idx=5},
-    {lo=50, hi=59, quest="DesertBandit",    idx=6},
-    {lo=60, hi=69, quest="JunglePirate",    idx=7},
-    {lo=70, hi=79, quest="MarineCaptain",   idx=8},
-    {lo=80, hi=89, quest="SkyBandit",       idx=9},
-    {lo=90, hi=99, quest="Prisoner",        idx=10},
+    {lo = 1,  hi = 9,  name = "BanditQuest1",  idx = 1},
+    {lo = 10, hi = 14, name = "JungleQuest",   idx = 1},
+    {lo = 15, hi = 29, name = "JungleQuest",   idx = 2},
+    {lo = 30, hi = 39, name = "MarineQuest",   idx = 1},
+    {lo = 40, hi = 44, name = "DesertQuest",   idx = 1},
+    {lo = 45, hi = 59, name = "DesertQuest",   idx = 2},
+    {lo = 60, hi = 74, name = "SkyQuest",      idx = 1},
+    {lo = 75, hi = 89, name = "SkyQuest",      idx = 2},
+    {lo = 90, hi = 99, name = "FountainQuest", idx = 1},
 }
 
-local function getQuest(level)
+local function getQuestForLevel(lv)
     for _, q in ipairs(QUESTS) do
-        if level >= q.lo and level <= q.hi then return q end
+        if lv >= q.lo and lv <= q.hi then
+            return q
+        end
     end
     return nil
 end
 
 -- ================== ПОКУПКИ ==================
 local STYLES = {
-    {buy="BuyBlackLeg",      cost=150000},
-    {buy="BuyFishmanKarate", cost=750000},
-    {buy="BuyElectro",       cost=500000},
-    {buy="BuySuperhuman",    cost=3000000},
+    {buy = "BuyBlackLeg",      cost = 150000},
+    {buy = "BuyFishmanKarate", cost = 750000},
+    {buy = "BuyElectro",       cost = 500000},
+    {buy = "BuySuperhuman",    cost = 3000000},
 }
 
-local function autoBuy()
-    if CONFIG.AutoBuyStyles then
-        local beli = getBeli()
-        for _, s in ipairs(STYLES) do
-            if beli >= s.cost then
-                pcall(function() CommF_:InvokeServer(s.buy) end)
-            end
-        end
-        if beli >= 3000000 then
-            pcall(function() CommF_:InvokeServer("BuyGodhuman") end)
+local function tryBuy()
+    if not CONFIG.AutoBuy then return end
+    local now = os.clock()
+    if now - lastBuy < CONFIG.BuyCooldown then return end
+    lastBuy = now
+
+    local beli = getBeli()
+    for _, s in ipairs(STYLES) do
+        if beli >= s.cost then
+            pcall(function() CommF_:InvokeServer(s.buy) end)
         end
     end
-    if CONFIG.AutoBuySwords and getBeli() >= 1000000 then
+
+    if beli >= 1000000 then
         pcall(function()
             CommF_:InvokeServer("LegendarySwordDealer", "1")
             CommF_:InvokeServer("LegendarySwordDealer", "2")
@@ -251,62 +321,74 @@ end
 -- ================== ОСНОВНОЙ ЦИКЛ ==================
 local function mainLoop()
     while running do
-        local level = getLevel()
-        local quest = getQuest(level)
+        local hum = getHum()
+        local hrp = getHRP()
 
-        -- берём квест удалённо, без полёта к NPC
-        if quest and tick() - lastQuest > CONFIG.QuestCooldown then
-            lastQuest = tick()
-            pcall(function()
-                CommF_:InvokeServer("StartQuest", quest.quest, quest.idx)
-            end)
-        end
-
-        local enemy = findNearestEnemy()
-        if enemy then
-            hoverAbove(enemy)
-            attack()
+        if not hum or hum.Health <= 0 or not hrp then
+            setStatus("ожидание персонажа...")
+            task.wait(0.5)
+            hakiDoneForChar = false
         else
-            -- если врагов рядом нет, ищем по всей карте ближайшего подходящего
-            local root = getRoot()
-            if root then
-                root.Anchored = false
-                local best, bestDist = nil, math.huge
-                for _, e in ipairs(Enemies:GetChildren()) do
-                    local hrp = e:FindFirstChild("HumanoidRootPart")
-                    local hum = e:FindFirstChildOfClass("Humanoid")
-                    if hrp and hum and hum.Health > 0 then
-                        local elv = enemyLevel(e)
-                        if not elv or elv <= getLevel() + 15 then
-                            local dist = (hrp.Position - root.Position).Magnitude
-                            if dist < bestDist then
-                                best, bestDist = e, dist
-                            end
-                        end
-                    end
-                end
-                if best then
-                    local hrp = best:FindFirstChild("HumanoidRootPart")
-                    if hrp then
-                        moveToPosition(hrp.Position + Vector3.new(0, CONFIG.HoverHeight, 0))
-                    end
-                end
+            -- 1. Квест по уровню (с кулдауном)
+            local lv = getLevel()
+            local q = getQuestForLevel(lv)
+            if q and os.clock() - lastQuest > CONFIG.QuestCooldown then
+                lastQuest = os.clock()
+                pcall(function()
+                    CommF_:InvokeServer("StartQuest", q.name, q.idx)
+                end)
             end
+
+            -- 2. Поиск подходящего моба
+            local enemy, dist = findSuitableEnemy()
+
+            if enemy then
+                local ehrp = enemy:FindFirstChild("HumanoidRootPart")
+                local ehum = enemy:FindFirstChildOfClass("Humanoid")
+                if ehrp and ehum then
+                    local hoverPos = ehrp.Position + Vector3.new(0, CONFIG.HoverHeight, 0)
+                    local curDist = (ehrp.Position - hrp.Position).Magnitude
+
+                    if curDist > CONFIG.AttackRange then
+                        flyStep(hoverPos)
+                        setStatus(string.format("Lv %d | лечу к %s (%.0f)", lv, enemy.Name, curDist))
+                    else
+                        stopFly()
+                        -- лёгкое удержание над мобом без Anchored
+                        local cur = hrp.CFrame
+                        local want = CFrame.new(hoverPos, ehrp.Position)
+                        hrp.CFrame = cur:Lerp(want, 0.35)
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                        tryAttack()
+                        setStatus(string.format("Lv %d | бью %s (%.1f)", lv, enemy.Name, curDist))
+                    end
+                end
+            else
+                stopFly()
+                setStatus(string.format("Lv %d | подходящих мобов рядом нет", lv))
+            end
+
+            tryHaki()
+            tryStats()
+            tryBuy()
         end
 
-        enableHaki()
-        addStats()
-        autoBuy()
         task.wait(CONFIG.Tick)
     end
 end
 
 -- ================== АНТИ-АФК ==================
 LocalPlayer.Idled:Connect(function()
-    VirtualUser:CaptureController()
-    VirtualUser:ClickButton2(Vector2.new(0, 0))
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new(0, 0))
+    end)
 end)
 
-optimizeWorld()
+LocalPlayer.CharacterAdded:Connect(function()
+    hakiDoneForChar = false
+end)
+
+applyAntiLag()
 task.spawn(mainLoop)
-print("[AutoFarm v2] Запущен.")
+print("[AutoFarm v4] Запущен. Скорость полёта: " .. CONFIG.FlySpeed)
